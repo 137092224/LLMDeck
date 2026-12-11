@@ -465,3 +465,40 @@ ollama 的 `/api/pull` 和 `ollama create` 必须有服务端在跑, 但设置�
 ### 发布
 
 `LLMDeck-v3.4.0-Release/`（LLMDeck.exe + LLMDeck.exe.config + 使用说明.txt + 构建说明.md）+ 同名 zip。
+
+---
+
+## v3.4.1 — 修复"点了停止却提示模型还在跑"的假提示
+
+`HideToTray()` 里 `ShowBalloonTip` 和 `WriteLog` 写死了"模型服务还在跑 / 模型继续跑",
+不管 `serverStatus` 是什么。当用户从没成功启动过服务(模型文件/引擎 exe 缺失)时,
+点关闭窗口缩到托盘仍弹"模型继续跑",让人误以为停止按钮失效。
+
+修法: 用 `serverStatus == "running" || "starting"` 判断,只在真的在跑时才这么说;
+否则显示"当前没有运行中的模型服务"。关闭确认框的 [否] 选项文案同步改为按状态生成。
+
+实测: 编译 Release/net48, 0 警告 0 错误, 版本 3.4.1。
+
+---
+
+## v3.4.2 — 加固"停止" + exe 文件图标
+
+### Bug: 点了停止, 界面显示已停止, 但服务还在跑
+
+根因: `StopServer()` 只杀 `serverProc` 里记录的 PID, 且 `if (p == null) return;` —— 当服务不是"本次进程启动的"(比如程序重启过、服务是上次/手动启动的), `serverProc` 为 null, 停止什么都不做, 但界面照常显示"已停止"。另外 `p.Kill()` 只杀单进程, 若引擎派生了子进程会残留。
+
+修法:
+- `KillProcessTree(pid)` 用 `taskkill /PID x /T /F` 杀整棵进程树, 失败退回 `Process.Kill()`。
+- `KillStaleEngineOnPort(skipPid)` 用 `netstat -ano -p TCP` 反查配置端口的监听 PID, 再用 WMI 拿映像名, 只杀映像名 == 当前引擎 exe (vLLM 是 python*) 的残留进程。局限在"我的端口 + 我的引擎名", 不误伤其它项目。
+- 两步都做, PID 记录和端口兜底互为补充。netstat/taskkill 的输出格式已在本机确认。
+
+### exe 图标
+
+- 新增 `app.ico`: 用 `.build-tools/icogen` 引用 `Logo.cs`, 把现有 logo 导出成 16/24/32/48/64/128/256 七尺寸的 PNG-in-ICO (支持透明)。
+- csproj 加 `<ApplicationIcon>app.ico</ApplicationIcon>` + `<None Include="app.ico" />`。
+- 验证: 解析 exe 的 PE 资源目录, 含 RT_ICON(3) 与 RT_GROUP_ICON(14) ✔。窗口/托盘图标原本就有 (`Logo.GetIcon()`)。
+
+### 实测
+
+编译 Release/net48, 0 警告 0 错误, 版本 3.4.2, exe 204,800 字节, 内嵌图标确认。
+停止加固逻辑未在本机真机跑服务验证(无模型文件), 但命令语法与解析格式已确认。

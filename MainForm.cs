@@ -375,13 +375,21 @@ namespace Qwen4Deploy
         {
             Hide();
             trayIcon.Visible = true;
+            // 只有服务真的在跑 (或正在启动) 才说"模型继续跑", 否则是假提示, 会让人以为停不掉
+            bool running = serverStatus == "running" || serverStatus == "starting";
             try
             {
-                trayIcon.ShowBalloonTip(3000, "模型服务还在跑",
-                    "已隐藏到托盘, 双击图标恢复窗口。右键托盘图标可以停止服务并退出。", ToolTipIcon.Info);
+                if (running)
+                    trayIcon.ShowBalloonTip(3000, "模型服务还在跑",
+                        "已隐藏到托盘, 模型仍在运行。双击图标恢复窗口, 右键可停止服务并退出。", ToolTipIcon.Info);
+                else
+                    trayIcon.ShowBalloonTip(3000, "LLMDeck 已最小化到托盘",
+                        "当前没有运行中的模型服务。双击图标恢复窗口, 右键可退出。", ToolTipIcon.Info);
             }
             catch { }
-            WriteLog("已隐藏到托盘, 模型继续跑 (端口 " + cfg.Port + ")。双击托盘图标恢复。");
+            WriteLog(running
+                ? "已隐藏到托盘, 模型继续跑 (端口 " + cfg.Port + ")。双击托盘图标恢复。"
+                : "已隐藏到托盘 (当前无运行中的服务)。双击托盘图标恢复。");
         }
 
         private void OnFormClosing(object sender, FormClosingEventArgs e)
@@ -401,8 +409,11 @@ namespace Qwen4Deploy
                     break;
                 default: // ask
                     e.Cancel = true;
+                    bool runningNow = serverStatus == "running" || serverStatus == "starting";
                     var choice = MessageBox.Show(
-                        "关掉窗口, 模型怎么办?\n\n[是] 关闭模型并退出\n[否] 隐藏到右下角托盘, 模型继续跑\n[取消] 不关, 回到窗口",
+                        "关掉窗口, 要怎么处理?\n\n[是] " + (runningNow ? "停止模型并" : "") + "退出程序\n"
+                        + "[否] 隐藏到右下角托盘" + (runningNow ? ", 模型继续跑" : "") + "\n"
+                        + "[取消] 不关, 回到窗口",
                         "关闭窗口", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
                     if (choice == DialogResult.Yes)
                     {
@@ -1604,24 +1615,134 @@ namespace Qwen4Deploy
             }
         }
 
-        /// <summary>只杀本程序自己启动的那个进程, 不碰用户其它项目里的 llama-server。</summary>
+        /// <summary>
+        /// 停止服务: 先杀本程序记录的进程及其整棵进程树, 再按端口反查当前引擎的残留进程兜底。
+        /// 只处理"当前配置端口 + 当前引擎进程名"的进程, 不碰用户其它项目里的同名引擎。
+        /// </summary>
         private void StopServer()
         {
             var p = serverProc;
             serverProc = null;
             serverStartTime = null;
-            if (p == null) return;
+            int ownPid = -1;
+            if (p != null)
+            {
+                try
+                {
+                    if (!p.HasExited)
+                    {
+                        ownPid = p.Id;
+                        // 用 taskkill /T 连同子进程一起杀, 避免只杀了壳/父进程, 真正的 server 还活着
+                        KillProcessTree(ownPid);
+                        try { p.WaitForExit(5000); } catch { }
+                        WriteLog("已停止服务 (PID=" + ownPid + ")");
+                    }
+                }
+                catch (Exception ex) { WriteLog("停止服务失败: " + ex.Message, "ERROR"); }
+                finally { try { p.Dispose(); } catch { } }
+            }
+
+            // 兜底: 若 PID 记录丢失 (程序重启过 / 服务是上次或手动启动的), 按端口反查同名引擎进程清掉。
+            // 这正是"点了停止、界面显示已停止、但服务还在跑"的根因。
+            KillStaleEngineOnPort(ownPid);
+        }
+
+        /// <summary>用 taskkill /T /F 杀掉进程及其所有子进程。</summary>
+        private static void KillProcessTree(int pid)
+        {
             try
             {
-                if (!p.HasExited)
+                var psi = new ProcessStartInfo("taskkill", "/PID " + pid + " /T /F")
                 {
-                    p.Kill();
-                    p.WaitForExit(5000);
-                    WriteLog("已停止服务 (PID=" + p.Id + ")");
+                    UseShellExecute = false, CreateNoWindow = true,
+                    RedirectStandardOutput = true, RedirectStandardError = true
+                };
+                using (var k = Process.Start(psi))
+                {
+                    k.WaitForExit(5000);
                 }
             }
-            catch (Exception ex) { WriteLog("停止服务失败: " + ex.Message, "ERROR"); }
-            finally { try { p.Dispose(); } catch { } }
+            catch
+            {
+                // taskkill 不可用时退回直接 Kill
+                try { var proc = Process.GetProcessById(pid); if (!proc.HasExited) proc.Kill(); }
+                catch { }
+            }
+        }
+
+        /// <summary>
+        /// 按配置端口反查仍在监听的进程, 只杀掉映像名等于当前引擎 exe 的那些。
+        /// 局限在"我的端口 + 我的引擎名", 不会误伤用户其它项目里用不同端口的引擎。
+        /// </summary>
+        private void KillStaleEngineOnPort(int skipPid)
+        {
+            try
+            {
+                string target = Path.GetFileName(engine.ExeName).ToLowerInvariant();
+                // ollama 实际监听进程的映像名是 ollama.exe
+                var entries = new ManagementObjectSearcher(
+                    "SELECT ProcessId, Name FROM Win32_Process")
+                    .Get();
+                var byPid = new Dictionary<int, string>();
+                foreach (ManagementObject mo in entries)
+                {
+                    try
+                    {
+                        int pid = Convert.ToInt32(mo["ProcessId"]);
+                        byPid[pid] = Convert.ToString(mo["Name"]);
+                    }
+                    catch { }
+                    finally { try { mo.Dispose(); } catch { } }
+                }
+
+                // 找出监听本端口的 PID
+                var listeners = GetListeningPids(cfg.Port);
+                foreach (var pid in listeners)
+                {
+                    if (pid == skipPid) continue;
+                    string name;
+                    if (!byPid.TryGetValue(pid, out name)) continue;
+                    if (string.IsNullOrEmpty(name)) continue;
+                    // 只杀当前引擎的进程; vLLM 实际是 python.exe, 单独匹配
+                    bool isEngine = name.ToLowerInvariant() == target
+                        || (engine.Id == "vllm" && name.ToLowerInvariant().StartsWith("python"));
+                    if (!isEngine) continue;
+                    WriteLog("清理残留引擎进程: " + name + " (PID=" + pid + ", 端口 " + cfg.Port + ")");
+                    KillProcessTree(pid);
+                }
+            }
+            catch (Exception ex) { WriteLog("按端口清理失败: " + ex.Message, "WARN"); }
+        }
+
+        /// <summary>返回正在监听指定 TCP 端口的进程 PID 集合。</summary>
+        private static List<int> GetListeningPids(int port)
+        {
+            var result = new List<int>();
+            // 用 netstat -ano 精确拿 PID
+            try
+            {
+                var psi = new ProcessStartInfo("netstat", "-ano -p TCP")
+                {
+                    UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true
+                };
+                using (var proc = Process.Start(psi))
+                {
+                    string line;
+                    string needle = ":" + port + " ";
+                    while ((line = proc.StandardOutput.ReadLine()) != null)
+                    {
+                        if (line.IndexOf("LISTENING", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                        if (line.IndexOf(needle, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                        var parts = line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                        int pid;
+                        if (parts.Length >= 5 && int.TryParse(parts[parts.Length - 1], out pid) && pid > 0)
+                            result.Add(pid);
+                    }
+                    proc.WaitForExit(3000);
+                }
+            }
+            catch { }
+            return result.Distinct().ToList();
         }
 
         // ---------- 启动 / 停止 ----------

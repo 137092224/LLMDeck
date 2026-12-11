@@ -10,9 +10,11 @@
     <Deterministic>true</Deterministic>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <Description>LLMDeck — 本地大模型部署控制台 (llama.cpp / ollama / vLLM)</Description>
-    <Version>3.4.0</Version>
+    <Version>3.4.2</Version>
+    <ApplicationIcon>app.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
+    <None Include="app.ico" />
     <!-- net48 引用程序集: 让 Linux 上的 .NET 8 SDK 也能交叉编译 net48 WinForms,
          运行时不需要额外装 .NET, 因为 net48 已内置于 Windows 10/11 -->
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net48" Version="1.0.3" PrivateAssets="All" />
