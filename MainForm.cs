@@ -90,7 +90,17 @@ namespace Qwen4Deploy
             BackColor = Color.FromArgb(233, 238, 243);
             try { appIcon = Logo.GetIcon(); Icon = appIcon; } catch { }
 
+            // v3.5: 启动就同步查一次显存 (nvidia-smi 很快), 用于"按显存自适应默认值"。
+            // 必须在 Load 之前判断配置文件是否存在: 全新配置才能安全地重置三档默认值。
+            bool freshInstall = !File.Exists(AppConfig.ConfigFile);
+            double vramGb = DetectVramGb();
             cfg = AppConfig.Load();
+            cfg.RuntimeVramGb = vramGb;
+            if (freshInstall && vramGb > 0)
+            {
+                cfg.ResetAllProfilesToDefaults();
+                try { cfg.Save(); } catch { }
+            }
             engine = Engines.Create(cfg.Engine);
             // 建目录失败绝不能导致启动失败 (v2.2 的教训): 失败就回退到 AppData 默认目录
             TryCreateDir(AppConfig.ConfigDir);
@@ -310,10 +320,10 @@ namespace Qwen4Deploy
         private static string ProfileDescription(string profile)
         {
             if (profile == "performance")
-                return "全部层卸载到显卡 + MTP 深度 2, 单并发。吞吐优先。";
+                return "高: 吞吐优先。小显存用 MoE 分流 + 单并发; 大显存 (5090 等) 专家全放显卡 + 双并发 + 大上下文。";
             if (profile == "efficiency")
-                return "只卸载 20 层, 关掉 MoE 与 MTP。最省显存与内存。";
-            return "混合卸载 + MTP 深度 1, 2 并发。推荐。";
+                return "低: 只卸载少量层, 关掉 MoE 与 MTP。最省显存与内存。";
+            return "中: 兼顾速度与多会话, 多并发。";
         }
 
         private void SetStatus(string status, string logMsg = null)
@@ -783,6 +793,9 @@ namespace Qwen4Deploy
             totalRamGb = hw.RamGb > 0 ? hw.RamGb : 128;
             var diskTxt = string.Join(" | ", hw.Disks.Select(d => d.Item1 + ": 剩余 " + d.Item2 + "GB"));
             WriteLog("CPU: " + hw.Cpu + " | 内存: " + hw.RamGb + "GB | 显卡: " + hw.Gpu + " " + hw.VramGb + "GB | " + diskTxt);
+
+            // v3.5: 构造函数已同步查过显存; 这里用完整自检结果校正 (通常一致)。
+            if (hw.VramGb > 0) cfg.RuntimeVramGb = hw.VramGb;
             WriteLog("引擎: " + engine.DisplayName + " | " + (engine.NeedsModelFile ? "模型检查: " + TestModelFile(cfg.ModelFile) + " | 路径: " + cfg.ModelFile : "模型: " + cfg.ModelAlias));
             var ver = await Task.Run(() => GetEngineVersion(cfg.LlamaDir, cfg.Engine));
             WriteLog(ver != null ? engine.DisplayName + ": " + ver
@@ -843,6 +856,40 @@ namespace Qwen4Deploy
         }
 
         // ---------- 硬件检测 ----------
+        /// <summary>只查显存 GB (nvidia-smi), 失败回退 WMI; 查不到返回 0。构造函数里同步调用, 要快。</summary>
+        private static double DetectVramGb()
+        {
+            try
+            {
+                string so, se;
+                if (RunProcess("nvidia-smi", "--query-gpu=memory.total --format=csv,noheader,nounits", 6000, out so, out se))
+                {
+                    foreach (var line in so.Split('\n'))
+                    {
+                        var digits = Regex.Replace(line, @"[^\d.]", "");
+                        double mb;
+                        if (double.TryParse(digits, out mb) && mb > 0)
+                            return Math.Round(mb / 1024, 1);
+                    }
+                }
+            }
+            catch { }
+            try
+            {
+                using (var s = new ManagementObjectSearcher(
+                    "SELECT AdapterRAM FROM Win32_VideoController WHERE Name LIKE '%NVIDIA%'"))
+                    foreach (ManagementObject o in s.Get())
+                    {
+                        double ram = Convert.ToDouble(o["AdapterRAM"]);
+                        if (ram > 0 && ram < 64L * 1024 * 1024 * 1024)
+                            return Math.Round(ram / (1024.0 * 1024 * 1024), 1);
+                        try { o.Dispose(); } catch { }
+                    }
+            }
+            catch { }
+            return 0;
+        }
+
         private class HwInfo
         {
             public string Cpu = "未知", Gpu = "未知";

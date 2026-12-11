@@ -502,3 +502,45 @@ ollama 的 `/api/pull` 和 `ollama create` 必须有服务端在跑, 但设置�
 
 编译 Release/net48, 0 警告 0 错误, 版本 3.4.2, exe 204,800 字节, 内嵌图标确认。
 停止加固逻辑未在本机真机跑服务验证(无模型文件), 但命令语法与解析格式已确认。
+
+---
+
+## v3.5.0 — 预设改名高/中/低 + 默认值随显存自适应
+
+### 需求
+用户要求: 把截图那套配置设为默认; 性能/标准/效率 → 高/中/低; 默认用"高"; 并思考 5090 是否满足。
+
+### 分析: 5090 不满足旧默认
+35B-A3B 是 MoE 模型, "MoE 专家放内存"(`--n-cpu-moe N`)是给小显存机器兜底的 —— 显存装不下才把专家分流到系统内存,
+代价是每次推理都要走 PCIe 从内存读专家权重。RTX 5090 (32GB) 放得下整个模型, 再分流只会变慢。
+用户选择方案: **默认值随显存自适应**。
+
+### 改动
+- `Models.ProfileParams`:
+  - 字段初值改为截图那套 (小显存"高"档基准): Context 32768 / Ngl 999 / MoE on / NCpuMoe 40 / MTP on / 深度 1 / UBatch 256 / np 1 / autoLower false。
+  - 工厂方法加显存参数 `ForProfile(profile, vramGb)` / `Performance(vramGb)` / `Standard(vramGb)` / `Efficiency(vramGb)`; `BigVramGb=20.0` 门槛。
+  - 大显存高档: NCpuMoe=0, np=2, Context=65536, MTP 深度 2; 中档 NCpuMoe=0/np=3/Context=32768; 低档 Ngl=999/Context=16384。
+- `Config`:
+  - 默认档 `standard` → `performance`(高)。
+  - 新增运行时字段 `RuntimeVramGb`(不进 ToDictionary, 不序列化)。
+  - `ProfileName`: performance→高, standard→中, efficiency→低。
+  - `ResetActiveProfile()` 传 RuntimeVramGb; 新增 `ResetAllProfilesToDefaults()`。
+- `MainForm`:
+  - 新增 `DetectVramGb()`(nvidia-smi + WMI 回退, 快速); 构造函数在 Load 前同步检测, 全新配置按显存重置三档并保存。
+  - OnShown 用完整自检结果校正 RuntimeVramGb。
+  - `ProfileDescription` 改高/中/低措辞。
+- `SettingsForm`: radio 文字改高/中/低; 描述更新; 恢复默认确认框显示检测到的显存与将采用的档位。
+- `README.md`: 中英双语预设说明改为 High/Balanced/Eco + 显存自适应卖点。
+
+### 兼容性
+内部 id (performance/standard/efficiency) 不变, 老配置照常加载; 老配置不会被自动覆盖, 需用户主动点"恢复此预设默认值"才套用新默认。
+
+### 实测 (`.build-tools/uishot` 外壳, 引用全部源文件)
+| 项 | 结果 |
+|---|---|
+| 编译 | Release/net48, 0 警告 0 错误, 3.5.0 |
+| 小显存 4GB 高档 | ctx=32768 ngl=999 moe=T nCpuMoe=40 mtp=T 深度1 ub=256 np=1 autoLower=F — 与截图一致 ✔ |
+| 大显存 32GB 高档 | ctx=65536 ngl=999 nCpuMoe=0 mtp 深度2 np=2 autoLower=F ✔ |
+| 中/低档大小显存差异 | 均符合设计 ✔ |
+| 显示名 / 默认档 | 高/中/低, 默认 performance ✔ |
+| 界面截图 | radio 显示"高/中/低", 无错位无截断 ✔ |

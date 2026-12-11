@@ -1376,9 +1376,9 @@ namespace Qwen4Deploy
             int y = 76;
 
             var c0 = UiKit.Card(pageAdvanced, 12, y, CardW, 152, "运行预设");
-            radioPerf = new RadioButton { Text = "性能", Location = new Point(16, 40), Size = new Size(180, 24), Font = UiKit.H3, ForeColor = UiKit.Text, Tag = UiKit.RText };
-            radioStd = new RadioButton { Text = "标准", Location = new Point(216, 40), Size = new Size(180, 24), Font = UiKit.H3, ForeColor = UiKit.Text, Tag = UiKit.RText };
-            radioEco = new RadioButton { Text = "效率", Location = new Point(416, 40), Size = new Size(180, 24), Font = UiKit.H3, ForeColor = UiKit.Text, Tag = UiKit.RText };
+            radioPerf = new RadioButton { Text = "高", Location = new Point(16, 40), Size = new Size(180, 24), Font = UiKit.H3, ForeColor = UiKit.Text, Tag = UiKit.RText };
+            radioStd = new RadioButton { Text = "中", Location = new Point(216, 40), Size = new Size(180, 24), Font = UiKit.H3, ForeColor = UiKit.Text, Tag = UiKit.RText };
+            radioEco = new RadioButton { Text = "低", Location = new Point(416, 40), Size = new Size(180, 24), Font = UiKit.H3, ForeColor = UiKit.Text, Tag = UiKit.RText };
             c0.Controls.Add(radioPerf); c0.Controls.Add(radioStd); c0.Controls.Add(radioEco);
             lblPresetDesc = UiKit.Note(c0, "", 16, 70, 664, 36);
             btnResetPreset = UiKit.Btn(c0, "恢复此预设默认值", 16, 112, 170, 30);
@@ -1508,10 +1508,11 @@ namespace Qwen4Deploy
         private static string PresetDescription(string profile)
         {
             if (profile == "performance")
-                return "性能：全部层卸载到显卡 + MoE 前 20 层放内存 + MTP 深度 2，单并发。吞吐优先，每会话拿满 4096 上下文。";
+                return "高：吞吐优先。小显存 = MoE 专家 40 层放内存 + MTP + 单并发 (32K 上下文); "
+                    + "大显存 (5090 等) = 专家全放显卡 + 双并发 + 大上下文。按本机显存自动选最优。";
             if (profile == "efficiency")
-                return "效率：只卸载 20 层，关闭 MoE 与 MTP，单并发。最省显存与内存，最稳。";
-            return "标准：混合卸载 + MTP 深度 1，2 并发。推荐，兼顾速度与多会话。";
+                return "低: 只卸载少量层, 关掉 MoE 与 MTP, 单并发。最省显存与内存, 最稳。";
+            return "中: 混合卸载 + MTP, 多并发, 兼顾速度与多会话。";
         }
 
         private void UpdatePresetUi()
@@ -1532,7 +1533,13 @@ namespace Qwen4Deploy
         private void ResetCurrentPreset()
         {
             var name = AppConfig.ProfileName(draft.Profile);
-            if (MessageBox.Show("把【" + name + "】预设的参数恢复成默认值?\n\n另外两个预设和模型路径都不受影响。",
+            double vram = draft.RuntimeVramGb;
+            string vramLine = vram >= ProfileParams.BigVramGb
+                ? "\n\n已检测到 " + vram.ToString("0.#") + "GB 显存, 将按【大显存】给推荐参数 (专家全放显卡、多并发)。"
+                : (vram > 0 ? "\n\n已检测到 " + vram.ToString("0.#") + "GB 显存, 按小显存给保守参数。"
+                            : "\n\n未检测到显存, 按小显存给保守参数。");
+            if (MessageBox.Show("把【" + name + "】预设的参数恢复成默认值?" + vramLine
+                + "\n\n另外两个预设和模型路径都不受影响。",
                 "恢复预设默认", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
             draft.ResetActiveProfile();
             LoadAdvancedFromDraft();

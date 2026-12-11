@@ -10,7 +10,7 @@
     <Deterministic>true</Deterministic>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <Description>LLMDeck — 本地大模型部署控制台 (llama.cpp / ollama / vLLM)</Description>
-    <Version>3.4.2</Version>
+    <Version>3.5.0</Version>
     <ApplicationIcon>app.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>

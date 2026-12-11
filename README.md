@@ -21,7 +21,7 @@ LLMDeck is a lightweight Windows desktop control panel (WinForms, .NET Framework
 - **One-click model pull** — streams ollama `/api/pull` progress; import local `.gguf` files as ollama models.
 - **Real startup checks** — model file, engine exe, GPU library, port; a green ✓ when everything passes.
 - **Multiple API keys** — each with a name and enable switch, auto-saved, passed to the server via `--api-key-file` (keys never appear on the command line or in logs).
-- **Three run presets** — Performance / Standard / Efficiency, each with its own parameters; per-preset reset.
+- **Three run presets** — High / Balanced / Eco (internally `performance` / `standard` / `efficiency`), each with its own parameters and per-preset reset. Defaults are **VRAM-aware**: on small-VRAM cards the High preset offloads MoE experts to system RAM, while on >= 20 GB cards (RTX 3090/4090/5090) it keeps every expert on the GPU, enables dual concurrency and a larger context for maximum throughput.
 - **Live metrics** — tok/s, uptime, GPU/memory usage (via WMI / `nvidia-smi`).
 - **System tray** — minimize to tray, start/stop from the tray menu, auto-start on boot, dark/light theme, 100/125/150 % UI scaling.
 - **Single instance** — starting a second copy just focuses the existing window.
@@ -58,7 +58,7 @@ LLMDeck 是一个轻量的 Windows 桌面控制面板（WinForms，.NET Framewor
 - **模型一键拉取** — 流式显示 ollama `/api/pull` 进度；也可把本地 `.gguf` 导入成 ollama 模型。
 - **一键检查** — 模型文件、引擎 exe、GPU 库、端口逐项检查，全部通过显示绿色 ✓。
 - **多个 API 密钥** — 每个可命名、可单独启停，改动立即自动保存；通过 `--api-key-file` 传给服务端（密钥不进命令行、不进日志）。
-- **三档运行预设** — 性能 / 标准 / 效率，各存一份参数，"恢复默认"只针对当前档。
+- **三档运行预设** — 高 / 中 / 低，各存一份参数，"恢复默认"只针对当前档。默认值随显存自适应：小显存"高"档把 MoE 专家分流到内存，≥20GB 大显存（3090/4090/5090）则专家全放显卡 + 双并发 + 大上下文，开箱即用。
 - **实时指标** — tok/s、运行时长、GPU / 内存占用（WMI / `nvidia-smi`）。
 - **系统托盘** — 最小化到托盘、托盘启停、开机自启、深浅主题、100/125/150 % 界面缩放。
 - **单实例保护** — 双开只会唤起已有窗口。

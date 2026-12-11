@@ -84,10 +84,18 @@ namespace Qwen4Deploy
         public int VllmTpSize = 1;              // vLLM --tensor-parallel-size
 
         // ---------- 运行预设 (三档, 各存一份参数) ----------
-        public string Profile = "standard";     // performance | standard | efficiency
+        // v3.5: 默认档改为"高"(performance), 取代旧的"标准"。
+        public string Profile = "performance";  // performance=高 | standard=中 | efficiency=低
         public ProfileParams Perf = ProfileParams.Performance();
         public ProfileParams Std = ProfileParams.Standard();
         public ProfileParams Eco = ProfileParams.Efficiency();
+
+        /// <summary>
+        /// 运行时检测到的显存 GB, 只用来生成"恢复默认"的推荐参数。
+        /// 由 MainForm 在硬件自检后填入; <=0 表示未知, 按小显存保守配置。
+        /// 不写进 ToDictionary, 所以不会序列化到配置文件。
+        /// </summary>
+        public double RuntimeVramGb = 0;
 
         /// <summary>当前选中的那一档参数。</summary>
         public ProfileParams Active
@@ -147,21 +155,33 @@ namespace Qwen4Deploy
         {
             if (p == "performance" || p == "standard" || p == "efficiency") return p;
             if (p == "tuned") return "standard";          // 旧版"调优" → 标准
-            if (p == "conservative") return "efficiency"; // 旧版"保守" → 效率
+            if (p == "conservative") return "efficiency"; // 旧版"保守" → 低 (内部仍叫 efficiency)
             return "standard";
         }
 
         public static string ProfileName(string p)
         {
-            if (p == "performance") return "性能";
-            if (p == "efficiency") return "效率";
-            return "标准";
+            // v3.5: 显示名 性能/标准/效率 → 高/中/低; 内部 id 不变, 保证老配置兼容。
+            if (p == "performance") return "高";
+            if (p == "efficiency") return "低";
+            return "中";
         }
 
-        /// <summary>只把"当前选中的那一档"恢复成出厂默认, 其他两档不动。</summary>
+        /// <summary>
+        /// 只把"当前选中的那一档"恢复成出厂默认, 其他两档不动。
+        /// 默认参数按本机显存自适应: 大显存 (如 5090) 会给更激进的推荐值。
+        /// </summary>
         public void ResetActiveProfile()
         {
-            Active.CopyFrom(ProfileParams.ForProfile(Profile));
+            Active.CopyFrom(ProfileParams.ForProfile(Profile, RuntimeVramGb));
+        }
+
+        /// <summary>把三档全部恢复成按本机显存自适应的出厂默认 (用于首次全新配置)。</summary>
+        public void ResetAllProfilesToDefaults()
+        {
+            Perf.CopyFrom(ProfileParams.Performance(RuntimeVramGb));
+            Std.CopyFrom(ProfileParams.Standard(RuntimeVramGb));
+            Eco.CopyFrom(ProfileParams.Efficiency(RuntimeVramGb));
         }
 
         /// <summary>

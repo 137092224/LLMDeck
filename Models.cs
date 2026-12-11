@@ -36,17 +36,18 @@ namespace Qwen4Deploy
     /// </summary>
     public class ProfileParams
     {
-        public int Context = 4096;          // 上下文长度 (tokens)
+        // v3.5 起: 这些字段值就是"高"档在小显存机器上的出厂默认 (见截图那套配置)。
+        public int Context = 32768;         // 上下文长度 (tokens), 144 KB
         public int Ngl = 999;               // GPU 卸载层数, 999 = 全部
         public bool MoeEnabled = true;      // 启用 MoE 优化
-        public int NCpuMoe = 20;            // 前 N 层专家放内存, 其余放显卡 (0-40)
+        public int NCpuMoe = 40;            // 前 N 层专家放内存, 其余放显卡 (0-40)
         public bool MtpEnabled = true;      // 启用 MTP 推测解码
         public int MtpNMax = 1;             // 推测深度 1-3
         public int Threads = 16;            // CPU 线程数, 16 = 自动
         public int BatchSize = 2048;        // -b
-        public int UBatch = 128;            // -ub
-        public int MaxConcurrent = 2;       // -np / --parallel
-        public bool AutoLowerConfig = true; // 内存不足时自动降低配置
+        public int UBatch = 256;            // -ub
+        public int MaxConcurrent = 1;       // -np / --parallel, 小显存单并发
+        public bool AutoLowerConfig = false;// 内存不足时自动降低配置
 
         public ProfileParams Clone()
         {
@@ -87,54 +88,65 @@ namespace Qwen4Deploy
             if (MaxConcurrent < 1 || MaxConcurrent > 16) MaxConcurrent = 2;
         }
 
-        public static ProfileParams ForProfile(string profile)
+        /// <summary>
+        /// 大显存门槛: >= 20GB (RTX 3090/4090/5090 等) 认为能把 35B-A3B 的专家层全部放进显卡,
+        /// 此时没必要再分流到内存 —— 分流反而要走 PCIe, 更慢。
+        /// </summary>
+        public const double BigVramGb = 20.0;
+
+        /// <summary>按显存自适应生成默认值。vramGb <= 0 表示未知, 按小显存保守配置。</summary>
+        public static ProfileParams ForProfile(string profile, double vramGb = 0)
         {
-            if (profile == "performance") return Performance();
-            if (profile == "efficiency") return Efficiency();
-            return Standard();
+            if (profile == "performance") return Performance(vramGb);
+            if (profile == "efficiency") return Efficiency(vramGb);
+            return Standard(vramGb);
         }
 
-        /// <summary>性能: 全部层卸载 + MoE 部分放内存 + MTP 深度 2, 单并发 (吞吐优先)。</summary>
-        public static ProfileParams Performance()
+        /// <summary>
+        /// 高 (原"性能"): 小显存 = 你的截图那套 (专家 40 层放内存, 单并发)。
+        /// 大显存 (5090 等): 专家全部放显卡 (NCpuMoe=0), 双并发, 上下文拉满, MTP 深度 2。
+        /// </summary>
+        public static ProfileParams Performance(double vramGb = 0)
         {
-            var p = new ProfileParams();
-            p.Context = 4096;
-            p.Ngl = 999;
-            p.MoeEnabled = true;
-            p.NCpuMoe = 20;
-            p.MtpEnabled = true;
-            p.MtpNMax = 2;      // 3070 实测深度 2 最好, 深度 4 明显掉速, 绝不默认 4
-            p.Threads = 16;
-            p.BatchSize = 2048;
-            p.UBatch = 256;
-            p.MaxConcurrent = 1; // 单并发: 每会话拿满 4096 上下文, 不被平分
-            p.AutoLowerConfig = false;
+            var p = new ProfileParams();   // 字段初值即小显存基准 (=截图那套)
+            if (vramGb >= BigVramGb)
+            {
+                p.NCpuMoe = 0;             // 专家全放显卡, 不走 PCIe, 5090 上最快
+                p.MaxConcurrent = 2;       // 显存够, 开双并发提升吞吐
+                p.Context = 65536;         // 288 KB, 大显存喂得饱
+                p.MtpNMax = 2;             // 算力强, 推测解码深度 2 更赚
+            }
             return p;
         }
 
-        /// <summary>标准: 混合卸载 + MTP 深度 1, 2 并发 (推荐, 兼顾速度与多会话)。</summary>
-        public static ProfileParams Standard()
+        /// <summary>
+        /// 中 (原"标准"): 兼顾速度与多会话。大显存时专家也全放显卡, 并发提到 3。
+        /// </summary>
+        public static ProfileParams Standard(double vramGb = 0)
         {
             var p = new ProfileParams();
-            p.Context = 4096;
-            p.Ngl = 999;
-            p.MoeEnabled = true;
-            p.NCpuMoe = 20;     // 部分卸载比 -cmoe (全放内存) 实测快约 60%
-            p.MtpEnabled = true;
-            p.MtpNMax = 1;
-            p.Threads = 16;
-            p.BatchSize = 2048;
+            p.Context = 16384;
+            p.NCpuMoe = 20;     // 小显存: 部分卸载比 -cmoe (全放内存) 实测快约 60%
             p.UBatch = 128;
             p.MaxConcurrent = 2;
             p.AutoLowerConfig = true;
+            if (vramGb >= BigVramGb)
+            {
+                p.NCpuMoe = 0;
+                p.Context = 32768;
+                p.MaxConcurrent = 3;
+                p.AutoLowerConfig = false;
+            }
             return p;
         }
 
-        /// <summary>效率: 只卸载 20 层, 关掉 MoE 与 MTP, 单并发 (最省显存与内存, 最稳)。</summary>
-        public static ProfileParams Efficiency()
+        /// <summary>
+        /// 低 (原"效率"): 最省最稳。大显存时仍保守, 只把卸载层数拉满、上下文适度放大。
+        /// </summary>
+        public static ProfileParams Efficiency(double vramGb = 0)
         {
             var p = new ProfileParams();
-            p.Context = 4096;
+            p.Context = 8192;
             p.Ngl = 20;
             p.MoeEnabled = false;
             p.NCpuMoe = 0;
@@ -145,6 +157,11 @@ namespace Qwen4Deploy
             p.UBatch = 128;
             p.MaxConcurrent = 1;
             p.AutoLowerConfig = true;
+            if (vramGb >= BigVramGb)
+            {
+                p.Ngl = 999;       // 显卡够大, 全卸载也不占多少, 速度反而更好
+                p.Context = 16384;
+            }
             return p;
         }
     }
