@@ -43,7 +43,7 @@ See [BUILD.md](BUILD.md) for the full development history and design notes (writ
 
 ### License
 
-[MIT](LICENSE)
+[Apache License 2.0](LICENSE)
 
 ---
 
@@ -80,4 +80,4 @@ dotnet build -c Release          # .NET 8+ SDK 可以交叉编译 net48 WinForms
 
 ### 许可证
 
-[MIT](LICENSE)
+[Apache License 2.0](LICENSE)
