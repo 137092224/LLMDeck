@@ -1,0 +1,14 @@
+# 构建产物
+bin/
+obj/
+*.exe
+*.pdb
+*.user
+
+# IDE
+.vs/
+.idea/
+*.suo
+
+# 运行日志 (配置在 %APPDATA%\LLMDeck, 不会出现在仓库里, 这里只是保险)
+*.log
